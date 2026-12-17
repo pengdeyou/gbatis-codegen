@@ -14,8 +14,6 @@ import (
 	"gitee.com/gbatis/gbatis/v2/engine"
 )
 
-
-
 // ColumnInfo 描述数据库中的一列。
 type ColumnInfo struct {
 	Name       string // 列名
@@ -52,12 +50,27 @@ type Config struct {
 	ExcludeTables []string
 	// TagName 结构体标签名，默认 gbatis。
 	TagName string
+	// Templates 要生成的模板类型，默认只生成实体。
+	Templates []TemplateKind
+	// ServicePackage 服务层包名，默认 "service"。
+	ServicePackage string
+	// ControllerPackage 控制器包名，默认 "controller"。
+	ControllerPackage string
+	// Framework 控制器使用的 Web 框架，默认 nethttp。
+	Framework ControllerFramework
+	// RoutePrefix 控制器路由前缀，默认取表名的复数形式。
+	RoutePrefix string
+	// ImportPath 生成代码的导入路径前缀（如 myapp/internal）。
+	//
+	// 控制器需要引用同一次生成的服务层包，因此要知道服务层的完整导入路径；
+	// 留空则不生成该导入（需自行调整）。
+	ImportPath string
 }
 
 // Generator 从数据库表结构生成 Go 实体代码。
 type Generator struct {
-	eng    *engine.Engine
-	cfg    Config
+	eng *engine.Engine
+	cfg Config
 }
 
 // NewGenerator 创建代码生成器。
@@ -234,7 +247,13 @@ func (g *Generator) tablesSQLite(ctx context.Context) ([]TableInfo, error) {
 	return out, nil
 }
 
-// Generate 生成实体代码，返回「文件名 → 代码内容」。
+// Generate 生成代码，返回「相对路径 → 代码内容」。
+//
+// 多个模板时按模板类型分子目录：
+//
+//	entity/User.go
+//	service/UserService.go
+//	controller/UserController.go
 func (g *Generator) Generate(ctx context.Context) (map[string]string, error) {
 	tables, err := g.Tables(ctx)
 	if err != nil {
@@ -245,10 +264,163 @@ func (g *Generator) Generate(ctx context.Context) (map[string]string, error) {
 		if !g.shouldGenerate(t.Name) {
 			continue
 		}
-		code := g.renderTable(t)
-		out[g.fileName(t.Name)] = code
+		data, err := g.buildTemplateData(t)
+		if err != nil {
+			return nil, err
+		}
+		for _, kind := range g.templateKinds() {
+			code, err := RenderTemplate(kind, data)
+			if err != nil {
+				return nil, err
+			}
+			out[g.outputPath(kind, t.Name, data.StructName)] = code
+		}
+	}
+	// 控制器的共用辅助函数每个包只生成一次
+	if g.hasTemplate(TemplateController) {
+		helper, err := RenderTemplate(TemplateHelper, TemplateData{
+			ControllerPackage: g.cfg.ControllerPackage,
+		})
+		if err != nil {
+			return nil, err
+		}
+		pkg := g.cfg.ControllerPackage
+		if pkg == "" {
+			pkg = "controller"
+		}
+		out[pkg+"/helper.go"] = helper
 	}
 	return out, nil
+}
+
+// hasTemplate 判断是否包含指定模板类型。
+func (g *Generator) hasTemplate(kind TemplateKind) bool {
+	for _, k := range g.templateKinds() {
+		if k == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// templateKinds 返回要生成的模板类型。
+func (g *Generator) templateKinds() []TemplateKind {
+	if len(g.cfg.Templates) == 0 {
+		return []TemplateKind{TemplateEntity}
+	}
+	return g.cfg.Templates
+}
+
+// outputPath 计算输出文件的相对路径。
+func (g *Generator) outputPath(kind TemplateKind, table, structName string) string {
+	switch kind {
+	case TemplateService:
+		pkg := g.cfg.ServicePackage
+		if pkg == "" {
+			pkg = "service"
+		}
+		return pkg + "/" + structName + "Service.go"
+	case TemplateController:
+		pkg := g.cfg.ControllerPackage
+		if pkg == "" {
+			pkg = "controller"
+		}
+		return pkg + "/" + structName + "Controller.go"
+	default:
+		return "entity/" + camelCase(table) + ".go"
+	}
+}
+
+// buildTemplateData 构造模板数据。
+func (g *Generator) buildTemplateData(t TableInfo) (TemplateData, error) {
+	structName := g.cfg.StructPrefix + camelCase(t.Name) + g.cfg.StructSuffix
+	data := TemplateData{
+		StructName:        structName,
+		StructVar:         lowerFirst(structName),
+		TableName:         t.Name,
+		Package:           g.cfg.Package,
+		ServicePackage:    g.cfg.ServicePackage,
+		ControllerPackage: g.cfg.ControllerPackage,
+		TagName:           g.cfg.TagName,
+		Framework:         g.cfg.Framework,
+		ImportPath:        g.cfg.ImportPath,
+		EntityPackage:     g.cfg.Package,
+	}
+	if data.ServicePackage == "" {
+		data.ServicePackage = "service"
+	}
+	if data.ControllerPackage == "" {
+		data.ControllerPackage = "controller"
+	}
+	if data.Framework == "" {
+		data.Framework = FrameworkNetHTTP
+	}
+	if g.cfg.RoutePrefix != "" {
+		data.RoutePath = g.cfg.RoutePrefix
+	} else {
+		data.RoutePath = "/" + camelCase(t.Name) + "s"
+	}
+
+	// 字段
+	for _, c := range t.Columns {
+		if c.Name == "" {
+			continue
+		}
+		name := camelCase(c.Name)
+		if name == "" {
+			continue
+		}
+		goType, tag := goTypeOf(c.Type, c.Length)
+		parts := []string{"column:" + c.Name}
+		if c.PrimaryKey {
+			parts = append(parts, "primaryKey")
+			if c.AutoIncr {
+				parts = append(parts, "autoIncrement")
+			}
+		}
+		if !c.Nullable {
+			parts = append(parts, "notNull")
+		}
+		if tag != "" {
+			parts = append(parts, tag)
+		}
+		if c.HasDefault && c.Default != "" {
+			parts = append(parts, "default:"+c.Default)
+		}
+		data.Fields = append(data.Fields, FieldInfo{
+			Name:    name,
+			Column:  c.Name,
+			Type:    goType,
+			JSONTag: lowerFirst(name),
+			Tag:     strings.Join(parts, ";"),
+		})
+		if c.PrimaryKey && data.PrimaryFieldGo == "" {
+			data.PrimaryFieldGo = name
+			data.PrimaryFieldVar = lowerFirst(name)
+			data.PrimaryFieldType = goType
+		}
+	}
+	// 推导所需的标准库导入
+	imports := map[string]bool{}
+	for _, f := range data.Fields {
+		switch f.Type {
+		case "time.Time":
+			imports["time"] = true
+		case "[]byte":
+			// 无需导入
+		}
+	}
+	for imp := range imports {
+		data.Imports = append(data.Imports, imp)
+	}
+	sort.Strings(data.Imports)
+
+	if data.PrimaryFieldGo == "" && len(data.Fields) > 0 {
+		data.PrimaryFieldGo = data.Fields[0].Name
+		data.PrimaryFieldVar = lowerFirst(data.Fields[0].Name)
+		data.PrimaryFieldType = data.Fields[0].Type
+	}
+	return data, nil
 }
 
 // shouldGenerate 判断表是否需要生成。
@@ -269,98 +441,31 @@ func (g *Generator) shouldGenerate(name string) bool {
 	return false
 }
 
-// fileName 生成文件名。
-func (g *Generator) fileName(table string) string {
-	return camelCase(table) + ".go"
-}
-
-// renderTable 渲染单个表的实体代码。
-func (g *Generator) renderTable(t TableInfo) string {
-	var b strings.Builder
-	structName := g.cfg.StructPrefix + camelCase(t.Name) + g.cfg.StructSuffix
-
-	b.WriteString("// Code generated by gbatis generator. DO NOT EDIT.\n\n")
-	b.WriteString("package " + g.cfg.Package + "\n\n")
-	if t.Comment != "" {
-		b.WriteString("// " + t.Comment + "\n")
-	}
-	b.WriteString("type " + structName + " struct {\n")
-
-	for _, c := range t.Columns {
-		fieldName := camelCase(c.Name)
-		if fieldName == "" {
-			continue
-		}
-		goType, tag := g.columnField(c)
-		b.WriteString("\t" + fieldName + " " + goType + " `" + tag + "`\n")
-	}
-	b.WriteString("}\n")
-
-	// 表名方法（避免默认推导不一致时出错）
-	b.WriteString("\n// TableName 返回表名。\n")
-	b.WriteString("func (" + lowerFirst(structName) + " *" + structName + ") TableName() string {\n")
-	b.WriteString("\treturn \"" + t.Name + "\"\n")
-	b.WriteString("}\n")
-
-	return b.String()
-}
-
-// columnField 推导字段的 Go 类型与标签。
-func (g *Generator) columnField(c ColumnInfo) (string, string) {
-	goType, sizeTag := goTypeOf(c.Type, c.Length)
-
-	parts := []string{"column:" + c.Name}
-	if c.PrimaryKey {
-		parts = append(parts, "primaryKey")
-		if c.AutoIncr {
-			parts = append(parts, "autoIncrement")
-		}
-	}
-	if !c.Nullable {
-		parts = append(parts, "notNull")
-	}
-	if sizeTag != "" {
-		parts = append(parts, sizeTag)
-	}
-	if c.HasDefault && c.Default != "" {
-		parts = append(parts, "default:"+c.Default)
-	}
-	if c.Comment != "" {
-		parts = append(parts, "comment:"+c.Comment)
-	}
-	return goType, g.cfg.TagName + `:"` + strings.Join(parts, ";") + `"`
-}
-
-// goTypeOf 把数据库类型映射为 Go 类型。
+// goTypeOf 把数据库类型映射为 Go 类型，并返回附加标签（如 size:64）。
 func goTypeOf(dbType string, length int) (string, string) {
 	t := strings.ToLower(dbType)
-	sizeTag := ""
 	switch {
 	case strings.Contains(t, "tinyint"), strings.Contains(t, "smallint"):
-		return "int32", sizeTag
+		return "int32", ""
 	case strings.Contains(t, "bigint"), strings.Contains(t, "int"), strings.Contains(t, "serial"):
-		return "int64", sizeTag
+		return "int64", ""
 	case strings.Contains(t, "bool"), strings.Contains(t, "bit"):
-		return "bool", sizeTag
+		return "bool", ""
 	case strings.Contains(t, "decimal"), strings.Contains(t, "numeric"):
-		return "float64", sizeTag
+		return "float64", ""
 	case strings.Contains(t, "float"), strings.Contains(t, "double"), strings.Contains(t, "real"):
-		return "float64", sizeTag
+		return "float64", ""
 	case strings.Contains(t, "timestamp"), strings.Contains(t, "datetime"), strings.Contains(t, "date"):
-		return "time.Time", sizeTag
-	case strings.Contains(t, "json"):
-		return "string", sizeTag
+		return "time.Time", ""
 	case strings.Contains(t, "blob"), strings.Contains(t, "bytea"):
-		return "[]byte", sizeTag
-	case strings.Contains(t, "text"), strings.Contains(t, "jsonb"):
-		return "string", sizeTag
+		return "[]byte", ""
 	case strings.Contains(t, "char"), strings.Contains(t, "varchar"):
 		if length > 0 {
-			sizeTag = "size:" + strconv.Itoa(length)
+			return "string", "size:" + strconv.Itoa(length)
 		}
-		return "string", sizeTag
+		return "string", ""
 	default:
-		return "string", sizeTag
+		return "string", ""
 	}
 }
 
@@ -402,9 +507,21 @@ func capitalizeWord(w string) string {
 }
 
 // lowerFirst 把首字母转小写。
+//
+// 全大写缩写整体转小写（ID → id、URL → url），其余只转首字母（UserName → userName）。
 func lowerFirst(s string) string {
 	if s == "" {
 		return s
+	}
+	allUpper := true
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'a' && s[i] <= 'z' {
+			allUpper = false
+			break
+		}
+	}
+	if allUpper {
+		return strings.ToLower(s)
 	}
 	return strings.ToLower(s[:1]) + s[1:]
 }

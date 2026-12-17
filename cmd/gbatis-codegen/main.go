@@ -16,6 +16,11 @@ import (
 
 	"gitee.com/gbatis/gbatis-codegen/v2/codegen"
 	"gitee.com/gbatis/gbatis/v2"
+
+	// 注册数据库驱动（按需增减）
+	_ "github.com/go-sql-driver/mysql"
+	_ "github.com/lib/pq"
+	_ "modernc.org/sqlite"
 )
 
 func main() {
@@ -29,6 +34,11 @@ func main() {
 		tagName  = flag.String("tag", "gbatis", "结构体标签名")
 		include  = flag.String("include", "", "只生成这些表（逗号分隔）")
 		exclude  = flag.String("exclude", "", "排除这些表（逗号分隔）")
+		tmpls    = flag.String("templates", "entity", "要生成的模板：entity,service,controller（逗号分隔）")
+		svcPkg   = flag.String("service-package", "service", "服务层包名")
+		ctrlPkg  = flag.String("controller-package", "controller", "控制器包名")
+		routePfx = flag.String("route-prefix", "", "控制器路由前缀（默认取表名复数）")
+		impPath  = flag.String("import-path", "", "生成代码的导入路径前缀（如 myapp/internal），控制器据此引用服务层")
 	)
 	flag.Parse()
 
@@ -51,14 +61,25 @@ func main() {
 	}
 	defer engine.Close()
 
+	templates, err := codegen.ParseTemplateKinds(*tmpls)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "错误：%v\n", err)
+		os.Exit(1)
+	}
+
 	cfg := codegen.Config{
-		Package:       *pkg,
-		StructPrefix:  *prefix,
-		StructSuffix:  *suffix,
-		OutputDir:     *outDir,
-		TagName:       *tagName,
-		IncludeTables: splitList(*include),
-		ExcludeTables: splitList(*exclude),
+		Package:           *pkg,
+		StructPrefix:      *prefix,
+		StructSuffix:      *suffix,
+		OutputDir:         *outDir,
+		TagName:           *tagName,
+		IncludeTables:     splitList(*include),
+		ExcludeTables:     splitList(*exclude),
+		Templates:         templates,
+		ServicePackage:    *svcPkg,
+		ControllerPackage: *ctrlPkg,
+		RoutePrefix:       *routePfx,
+		ImportPath:        *impPath,
 	}
 
 	gen := codegen.NewGenerator(engine, cfg)
@@ -75,6 +96,10 @@ func main() {
 
 	for name, content := range files {
 		path := filepath.Join(*outDir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			fmt.Fprintf(os.Stderr, "错误：创建目录失败：%v\n", err)
+			os.Exit(1)
+		}
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 			fmt.Fprintf(os.Stderr, "错误：写入 %s 失败：%v\n", path, err)
 			os.Exit(1)

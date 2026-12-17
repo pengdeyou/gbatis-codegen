@@ -29,6 +29,11 @@ gbatis-codegen \
 | `-tag` | 结构体标签名 | `gbatis` |
 | `-include` | 只生成这些表（逗号分隔） | 空（全部） |
 | `-exclude` | 排除这些表（逗号分隔） | 空 |
+| `-templates` | 生成哪些模板：`entity,service,controller` | `entity` |
+| `-service-package` | 服务层包名 | `service` |
+| `-controller-package` | 控制器包名 | `controller` |
+| `-import-path` | 生成代码的导入路径前缀（如 `myapp/internal`） | 空 |
+| `-route-prefix` | 控制器路由前缀 | 表名复数形式 |
 
 ## 📦 作为库使用
 
@@ -55,6 +60,42 @@ for name, content := range files {
     os.WriteFile(filepath.Join("./internal/model", name), []byte(content), 0o644)
 }
 ```
+
+## 🧩 三层模板
+
+```bash
+gbatis-codegen -driver mysql -dsn "$DSN" -package model -out ./internal \
+    -templates entity,service,controller -import-path "myapp/internal"
+```
+
+生成结构：
+
+```
+internal/
+├── entity/     AppUser.go            实体（struct + gbatis tag + TableName）
+├── service/    AppUserService.go     服务层（内嵌 gbatis.Service[T]）
+└── controller/ AppUserController.go  HTTP 控制器（net/http）
+                helper.go             共用辅助函数（每包一次）
+```
+
+**服务层**生成的是可直接用的骨架：
+
+```go
+type AppUserService struct {
+	*gbatis.Service[model.AppUser]
+}
+
+func NewAppUserService(engine *gbatis.Engine) *AppUserService {
+	return &AppUserService{Service: gbatis.NewService[model.AppUser](engine)}
+}
+
+// 业务方法直接写在这里
+func (s *AppUserService) FindByEmail(ctx context.Context, email string) (*model.AppUser, error) {
+	return s.GetOne(ctx, gbatis.NewLambdaQuery[model.AppUser]().Eq("Email", email))
+}
+```
+
+> `-import-path` 决定控制器如何引用同一次生成的服务层包，务必填模块内的实际路径。
 
 ## 🧾 生成结果示例
 
