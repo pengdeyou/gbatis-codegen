@@ -1,7 +1,7 @@
 filippo.io/edwards25519 v1.1.0 h1:FNf4tywRC1HmFuKW5xopWpigGjJKiJSV0Cqo0cJWDaA=
 filippo.io/edwards25519 v1.1.0/go.mod h1:BxyFTGdWcka3PhytdK4V28tE5sGfRvvvRV7EaN4VDT4=
-gitee.com/gbatis/gbatis/v2 v2.3.0 h1:hFP71bKaNwuFJlsEwcc1EQEQp28I79lA2YxUjGFjm00=
-gitee.com/gbatis/gbatis/v2 v2.3.0/go.mod h1:/qim09Vp87FLm7rbeoqTHCcv34S5PzAcBCVPbRwEtqM=
+gitee.com/gbatis/gbatis/v2 v2.12.0 h1:C1vfkNsAG0EIBx83DcR1Eks1jnGCAKgr36tf0pBsNNY=
+gitee.com/gbatis/gbatis/v2 v2.12.0/go.mod h1:/qim09Vp87FLm7rbeoqTHCcv34S5PzAcBCVPbRwEtqM=
 github.com/dustin/go-humanize v1.0.1 h1:GzkhY7T5VNhEkwH0PVJgjz+fX1rhBrR7pRT3mDkpeCY=
 github.com/dustin/go-humanize v1.0.1/go.mod h1:Mu1zIs6XwVuF/gI1OepvI0qD18qycQx+mFykh5fBlto=
 github.com/go-sql-driver/mysql v1.8.1 h1:LedoTUt/eveggdHS9qUFC1EFSa8bU2+1pZjSRpvNJ1Y=
